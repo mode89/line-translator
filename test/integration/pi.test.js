@@ -9,7 +9,7 @@ import { readMetadata } from "../../src/storage.js";
 import { createPi } from "../../src/pi.js";
 import { messageReceived } from "../../src/webhook.js";
 import {
-  groupMessage, silenceConsoleError, stubFetch, temporaryDirectory
+  botMention, groupMessage, silenceConsoleError, stubFetch, temporaryDirectory
 } from "../support/fakes.js";
 
 const extension = fileURLToPath(new URL("./faux.js", import.meta.url));
@@ -24,31 +24,40 @@ it("resumes isolated groups independently of delivery success", async t => {
     replies.push(JSON.parse(init.body).messages[0]);
     return new Response(null, { status: replies.length === 1 ? 400 : 200 });
   });
-  async function send(text, response, group = "G1") {
-    const event = messageReceived(groupMessage(text, "U1", group), Date.now());
+  async function send(message, response) {
+    const event = messageReceived(message, Date.now());
     const trace = await run({ text: response }, () =>
       handleMessage(event, { pi, directory, token: "fake" }));
     assert.equal(trace.model, "faux/faux-1");
     const instructions = await readFile(translator, "utf8");
     assert.ok(trace.prompt.includes(instructions.trim()));
+    assert.match(trace.prompt, /`to: you`/);
     assert.doesNotMatch(trace.prompt, /personal marker/);
     assert.deepEqual(trace.tools, []);
     return trace.turns;
   }
   const first = '---\nsender: "A"\n---\nこんにちは\n---\n世界';
-  assert.deepEqual(await send("こんにちは\n---\n世界  ", "Hello\nworld"),
-    [first]);
+  const greeting = groupMessage("こんにちは\n---\n世界  ");
+  assert.deepEqual(await send(greeting, "Hello\nworld"), [first]);
   assert.ok((await stat(join(directory, "sessions/G1/session.jsonl"))).size);
   assert.deepEqual(await readMetadata(directory, "G1"), []);
-  assert.deepEqual(await send(".help", "error"), [
-    first, "Hello\nworld", '---\nsender: "A"\nservice: true\n---\nhelp'
+  const text = "help @Bot";
+  const addressed = '---\nsender: "A"\nto: you\n---\nhelp @Bot';
+  const history = [first, "Hello\nworld", addressed];
+  assert.deepEqual(await send(botMention(text), "error"), history);
+  const typed = groupMessage(text);
+  typed.message.id = "typed";
+  assert.deepEqual(await send(typed, "NO_RESPONSE"), [
+    ...history, "error", '---\nsender: "A"\n---\nhelp @Bot'
   ]);
-  assert.deepEqual(await send("other", "NO_RESPONSE", "G2"),
+  const other = groupMessage("other", "U1", "G2");
+  assert.deepEqual(await send(other, "NO_RESPONSE"),
     ['---\nsender: "A"\n---\nother']);
-  assert.deepEqual(await readMetadata(directory, "G1"), ["id-.help"]);
+  assert.deepEqual(await readMetadata(directory, "G1"),
+    ["id-help @Bot", "typed"]);
   assert.deepEqual(await readMetadata(directory, "G2"), ["id-other"]);
   assert.deepEqual(replies.map(r => r.text), ["Hello\nworld", "error"]);
-  assert.equal(children.length, 3);
+  assert.equal(children.length, 4);
   assert.equal(log.mock.callCount(), 1);
 });
 

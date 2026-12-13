@@ -10,7 +10,7 @@ import { createBot } from "../src/index.js";
 import { createWebhookServer } from "../src/server.js";
 import { readMetadata } from "../src/storage.js";
 import {
-  groupMessage, post, responseWithBrokenBody, settings, sign,
+  botMention, groupMessage, post, responseWithBrokenBody, settings, sign,
   silenceConsoleError, stubFetch, temporaryDirectory
 } from "./support/fakes.js";
 
@@ -108,12 +108,13 @@ describe("LINE webhook", { timeout: 10000 }, () => {
 
   it("handles missing user IDs and quote tokens", async t => {
     const bot = await listen(t);
-    const event = groupMessage("hi");
+    const event = botMention("@Bot");
     delete event.source.userId;
     delete event.message.quoteToken;
     await bot.send(event);
     assert.equal(bot.calls.some(call => call.url.includes("/member/")), false);
-    assert.equal(bot.prompts[0], '---\nsender: "Unknown"\n---\nhi');
+    assert.deepEqual(bot.prompts,
+      ['---\nsender: "Unknown"\nto: you\n---\n@Bot']);
     assert.deepEqual(bot.replies[0].messages, [{ type: "text", text: "T" }]);
   });
 
@@ -127,15 +128,33 @@ describe("LINE webhook", { timeout: 10000 }, () => {
     assert.deepEqual(await bot.ids(), ["id-hi"]);
   });
 
-  it("marks service messages and saves successful answers", async t => {
+  it("answers multiple self mentions once and ignores redelivery", async t => {
     const bot = await listen(t);
-    await bot.send(groupMessage("． 何？"));
-    assert.equal(bot.prompts[0],
-      '---\nsender: "Alice"\nservice: true\n---\n何？');
-    assert.deepEqual(bot.replies[0].messages, [
-      { type: "text", text: "T", quoteToken: "quote-． 何？" }
-    ]);
-    assert.deepEqual(await bot.ids(), ["id-． 何？"]);
+    const text = "． 何？ @Bot\n@Bot  \n";
+    const request = botMention(text);
+    request.message.mention.mentionees.push({ type: "user", isSelf: true });
+    await bot.send(request, request);
+    assert.deepEqual(bot.prompts,
+      [`---\nsender: "Alice"\nto: you\n---\n${text}`]);
+    assert.deepEqual(bot.replies, [{
+      replyToken: `reply-${text}`,
+      messages: [{ type: "text", text: "T", quoteToken: `quote-${text}` }]
+    }]);
+    assert.deepEqual(await bot.ids(), [`id-${text}`]);
+
+    const typed = groupMessage(text);
+    typed.message.id = "typed";
+    await bot.send(typed);
+    assert.equal(bot.prompts[1], `---\nsender: "Alice"\n---\n${text}`);
+    assert.deepEqual(await bot.ids(), [`id-${text}`, "typed"]);
+  });
+
+  it("passes punctuation-prefixed chat to Pi unchanged", async t => {
+    const bot = await listen(t);
+    const texts = [".help", "．質問", "。问题"];
+    await bot.send(...texts.map(text => groupMessage(text)));
+    assert.deepEqual(bot.prompts,
+      texts.map(text => `---\nsender: "Alice"\n---\n${text}`));
   });
 
   it("deduplicates deliberate silence without a reply", async t => {
@@ -153,23 +172,27 @@ describe("LINE webhook", { timeout: 10000 }, () => {
       answer: () => modelResponse,
       lineReply: () => new Response("private", { status: lineStatus })
     });
-    async function send(text, response, replyStatus = 200) {
+    async function send(event, response, replyStatus = 200) {
       modelResponse = response;
       lineStatus = replyStatus;
-      await bot.send(groupMessage(text));
+      await bot.send(event);
     }
-    await send("first", "one");
-    await send("second", "two");
-    await send("private", null);
-    await send(".private", null);
-    await send(".decline", "NO_RESPONSE");
-    await send("bad", "undelivered", 400);
+    await send(groupMessage("first"), "one");
+    await send(groupMessage("second"), "two");
+    await send(groupMessage("private"), null);
+    await send(botMention("@Bot private"), null);
+    await send(botMention("@Bot decline"), "NO_RESPONSE");
+    await send(groupMessage("bad"), "rejected", 400);
+    const request = botMention("@Bot retry");
+    await send(request, "undelivered", 400);
     assert.deepEqual(await bot.ids(), ["id-first", "id-second"]);
     const fallback = "⚠️ Sorry, I couldn't answer that right now.";
     assert.deepEqual(bot.replies.map(reply => reply.messages[0].text),
-      ["one", "two", fallback, fallback, "undelivered"]);
-    await send("bad", "ok");
-    assert.deepEqual(await bot.ids(), ["id-first", "id-second", "id-bad"]);
+      ["one", "two", fallback, fallback, "rejected", "undelivered"]);
+    await send(request, "ok");
+    assert.equal(bot.replies.at(-1).messages[0].text, "ok");
+    assert.deepEqual(await bot.ids(),
+      ["id-first", "id-second", request.message.id]);
     const logs = errors.mock.calls.flatMap(call => call.arguments).join(" ");
     assert.doesNotMatch(logs, /private|undelivered|line-token/);
   });
@@ -187,7 +210,7 @@ describe("LINE webhook", { timeout: 10000 }, () => {
       }
     });
     await bot.send(groupMessage("first"), groupMessage("second"),
-      groupMessage(".expired"));
+      botMention("@Bot expired"));
     assert.deepEqual(deadlines, [56000, 56000]);
     assert.equal(bot.calls.filter(c => c.url.includes("/member/")).length, 2);
     assert.equal(bot.replies.length, 1);

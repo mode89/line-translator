@@ -26,6 +26,12 @@ export function groupMessage(text, userId = "U1", groupId = "G1") {
   };
 }
 
+export function botMention(text) {
+  const event = groupMessage(text);
+  event.message.mention = { mentionees: [{ type: "user", isSelf: true }] };
+  return event;
+}
+
 export function sign(body, secret = settings.lineChannelSecret) {
   return createHmac("sha256", secret).update(body).digest("base64");
 }

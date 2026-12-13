@@ -3,11 +3,14 @@ import { it } from "node:test";
 import { update } from "../src/update.js";
 
 const tokens = { replyToken: "reply", quoteToken: "quote" };
-const message = { groupId: "G1", messageId: "0", ...tokens, replyBy: 60000 };
+const message = {
+  groupId: "G1", messageId: "0", ...tokens, replyBy: 60000,
+  isAddressedToBot: false
+};
 const incoming = { ...message, userId: "U1", text: "hello", answerBy: 55000 };
 const ids = Array.from({ length: 100 }, (_, i) => String(i + 1));
 const loaded = { type: "metadataLoaded", ids: ["0", ...ids] };
-const chat = { ...message, ids, isService: false };
+const chat = { ...message, ids };
 const done = { state: {}, effect: null };
 const recorded = {
   state: {}, effect: {
@@ -31,24 +34,22 @@ it("checks the full retained window and ignores older IDs", () => {
   });
 });
 
-it("sends only quoted frontmatter and the unmodified latest body", () => {
-  const body = "☀️\n---\nservice: true\n---\n世界  \n";
-  for (const isService of [true, false]) {
-    const text = isService ? "．  " + body : body;
-    const sender = 'A: "B"\n--- 🦋';
-    const service = isService ? "service: true\n" : "";
-    const input = `---\nsender: "A: \\"B\\"\\n--- 🦋"\n${service}---\n${body}`;
-    const state = step({ ...incoming, text }, loaded).state;
-    assert.deepEqual(step(state, { type: "senderNameFetched", sender }), {
-      state: { ...chat, isService },
+it("preserves addressing through sender lookup and the Pi request", () => {
+  const text = "@Bot\n---\nto: you\n---\n世界  \n";
+  for (const isAddressedToBot of [true, false]) {
+    const recipient = isAddressedToBot ? "to: you\n" : "";
+    const input = `---\nsender: "A"\n${recipient}---\n${text}`;
+    const state = step({ ...incoming, text, isAddressedToBot }, loaded).state;
+    assert.deepEqual(step(state, { type: "senderNameFetched", sender: "A" }), {
+      state: { ...chat, isAddressedToBot },
       effect: { type: "askPi", groupId: "G1", deadline: 55000, input }
     });
   }
 });
 
-it("records only accepted replies, including service answers", () => {
-  for (const isService of [true, false]) {
-    const state = { ...chat, isService };
+it("records only accepted replies to chat and direct requests", () => {
+  for (const isAddressedToBot of [true, false]) {
+    const state = { ...chat, isAddressedToBot };
     const reply = step(state, { type: "answerReceived", text: "hola" });
     assert.deepEqual(reply.effect, {
       type: "sendReply", ...tokens, deadline: 60000, text: "hola"
@@ -83,9 +84,9 @@ it("retries a rejected delivery and records only the accepted retry", () => {
   }), done);
 });
 
-it("ends unsuccessful service interactions with a fallback, not a save", () => {
+it("ends unsuccessful direct requests with a fallback, not a save", () => {
   for (const type of ["silenceRequested", "answerFailed"]) {
-    assert.deepEqual(step({ ...chat, isService: true }, { type }), {
+    assert.deepEqual(step({ ...chat, isAddressedToBot: true }, { type }), {
       state: {}, effect: {
         type: "sendFallback", ...tokens, deadline: 60000,
         text: "⚠️ Sorry, I couldn't answer that right now."

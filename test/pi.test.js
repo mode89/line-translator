@@ -8,7 +8,8 @@ import { handleMessage } from "../src/message-handler.js";
 import { createPi } from "../src/pi.js";
 import { messageReceived } from "../src/webhook.js";
 import {
-  groupMessage, settings, silenceConsoleError, stubFetch, temporaryDirectory
+  botMention, groupMessage, settings, silenceConsoleError, stubFetch,
+  temporaryDirectory
 } from "./support/fakes.js";
 
 const request = { groupId: "G1", input: "private input", deadline: 55000 };
@@ -146,16 +147,18 @@ it("discards arbitrary spawn diagnostics", async t => {
   ]);
 });
 
-it("sends the service fallback when spawn returns no pipes", async t => {
+it("warns the sender of a direct request when spawn fails", async t => {
   const child = new EventEmitter();
   const runtime = await setup(t, () => {
     queueMicrotask(() => child.emit("error", new Error("private EMFILE")));
     return child;
   });
   const calls = stubFetch(t, () => Response.json({}));
-  await handleMessage(messageReceived(groupMessage(".help"), 0), runtime);
-  assert.equal(JSON.parse(calls[1].init.body).messages[0].text,
-    "⚠️ Sorry, I couldn't answer that right now.");
+  await handleMessage(messageReceived(botMention("@Bot help"), 0), runtime);
+  assert.deepEqual(JSON.parse(calls[1].init.body).messages, [{
+    type: "text", quoteToken: "quote-@Bot help",
+    text: "⚠️ Sorry, I couldn't answer that right now."
+  }]);
   child.emit("close", -1);
   t.mock.timers.tick(55000);
   assert.equal(runtime.log.mock.callCount(), 1);
@@ -170,9 +173,12 @@ it("charges lookup time and rejects late success", async t => {
     return Response.json({ displayName: "Alice" });
   });
   t.mock.timers.tick(50000);
-  const event = messageReceived(groupMessage(".private"), 0);
+  const text = "@Bot private\n世界  \n";
+  const event = messageReceived(botMention(text), 0);
   const job = handleMessage(event, runtime);
   const child = await runtime.nextLaunch();
+  assert.equal(child.stdin.read().toString(),
+    `---\nsender: "Alice"\nto: you\n---\n${text}`);
   t.mock.timers.tick(999);
   assert.deepEqual(child.signals, []);
   t.mock.timers.tick(1);
@@ -183,7 +189,7 @@ it("charges lookup time and rejects late success", async t => {
   assert.equal(launches.length, 1);
   const { messages } = JSON.parse(calls[1].init.body);
   assert.deepEqual(messages, [{
-    type: "text", quoteToken: "quote-.private",
+    type: "text", quoteToken: `quote-${text}`,
     text: "⚠️ Sorry, I couldn't answer that right now."
   }]);
 });
@@ -200,12 +206,13 @@ it("does not launch after lookup consumes the remaining budget", async t => {
   assert.equal(calls.length, 1);
 });
 
-it("counts reaping time against service fallback eligibility", async t => {
+it("suppresses the warning if Pi exits at the reply cutoff", async t => {
   const runtime = await setup(t);
   const calls = stubFetch(t, () => Response.json({}));
-  const event = messageReceived(groupMessage(".private"), 0);
+  const event = messageReceived(botMention("@Bot private"), 0);
   const job = handleMessage(event, runtime);
   const child = await runtime.nextLaunch();
+  assert.match(child.stdin.read().toString(), /\nto: you\n---\n@Bot private$/);
   t.mock.timers.tick(55000);
   t.mock.timers.tick(5000);
   child.complete(null);

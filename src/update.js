@@ -1,7 +1,5 @@
 import { recentIds } from "./processed-messages.js";
-import {
-  formatMessage, parseMessageText, SERVICE_FAILURE_TEXT
-} from "./service-message.js";
+import { formatMessage, FALLBACK_TEXT } from "./message.js";
 
 export function update(state, event) {
   switch (event.type) {
@@ -18,9 +16,9 @@ export function update(state, event) {
       };
     case "silenceRequested":
     case "answerFailed":
-      if (state.isService) {
+      if (state.isAddressedToBot) {
         return finish({
-          type: "sendFallback", ...delivery(state), text: SERVICE_FAILURE_TEXT
+          type: "sendFallback", ...delivery(state), text: FALLBACK_TEXT
         });
       }
       return event.type === "silenceRequested" ? recordId(state) : finish();
@@ -49,10 +47,10 @@ function checkDuplicate({ userId, ...message }, ids) {
   };
 }
 
-function requestAnswer({ text, answerBy, ...state }, sender) {
-  const message = parseMessageText(text);
+function requestAnswer(message, sender) {
+  const { text, answerBy, ...state } = message;
   return {
-    state: { ...state, isService: message.isService === true },
+    state,
     effect: {
       type: "askPi", groupId: state.groupId, deadline: answerBy,
       input: formatMessage(sender, message)

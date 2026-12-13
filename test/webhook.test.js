@@ -36,15 +36,56 @@ describe("isSignedByLine", () => {
 
 it("submits normalized messages with both cutoffs before returning", () => {
   const event = { ...groupMessage("hi"), timestamp: 1 };
+  event.message.mention = { mentionees: [{ isSelf: true }] };
   const body = Buffer.from(JSON.stringify({ events: [event] }));
   const submitted = [];
   const queue = { submit: (...args) => submitted.push(args) };
   assert.equal(acceptWebhook(body, sign(body), settings, queue, 1200), 200);
   assert.deepEqual(submitted, [[{
     type: "messageReceived", groupId: "G1", userId: "U1", messageId: "id-hi",
-    text: "hi", replyToken: "reply-hi", quoteToken: "quote-hi",
+    text: "hi", isAddressedToBot: true,
+    replyToken: "reply-hi", quoteToken: "quote-hi",
     answerBy: 56200, replyBy: 61200
   }]]);
+});
+
+it("queues each text once, addressed only by native self mentions", () => {
+  const self = { type: "user", isSelf: true };
+  const other = { type: "user", isSelf: false };
+  const all = { type: "all" };
+  const cases = [
+    ["@Bot", undefined, false],
+    ["@Bot", [self], true],
+    ["@Bot hello", [self], true],
+    ["  hi @Bot!\n世界  ", [self], true],
+    ["@Bob ask @Bot", [other, self], true],
+    ["@All @Bot @Bot", [all, self, self], true],
+    ["@Bob", [other], false],
+    ["@All", [all], false],
+    ["@Bot", [], false],
+    ["@Bot", self, false],
+    ["@Bot", [null, { isSelf: "true" }, { isSelf: 1 }], false],
+    ["@Bot", [null, { isSelf: "true" }, self], true],
+    ["reply to @Bot", undefined, false, "bot-message"],
+    ["later", undefined, false]
+  ];
+  const events = cases.map(([text, mentionees, , quotedMessageId], index) => {
+    const event = groupMessage(text);
+    event.message.id = String(index);
+    if (mentionees !== undefined) event.message.mention = { mentionees };
+    if (quotedMessageId) event.message.quotedMessageId = quotedMessageId;
+    return event;
+  });
+  const body = Buffer.from(JSON.stringify({ events }));
+  const submitted = [];
+  const queue = { submit: event => submitted.push(event) };
+  assert.equal(acceptWebhook(body, sign(body), settings, queue, 0), 200);
+  assert.equal(submitted.length, cases.length);
+  for (const [index, [text, , addressed]] of cases.entries()) {
+    assert.equal(submitted[index].messageId, String(index));
+    assert.equal(submitted[index].text, text);
+    assert.equal(submitted[index].isAddressedToBot, addressed, text);
+  }
 });
 
 describe("event filters", () => {

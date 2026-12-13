@@ -19,12 +19,15 @@ export function acceptWebhook(body, signature, config, queue, receivedAt) {
 }
 
 export function messageReceived({ source, message, replyToken }, receivedAt) {
+  const mentionees = message.mention?.mentionees;
   return {
     type: "messageReceived",
     groupId: source.groupId,
     userId: source.userId,
     messageId: message.id,
     text: message.text,
+    isAddressedToBot: Array.isArray(mentionees) &&
+      mentionees.some(entry => entry?.isSelf === true),
     replyToken,
     quoteToken: message.quoteToken,
     answerBy: receivedAt + 55_000,
