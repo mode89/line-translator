@@ -4,49 +4,40 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 
-export class ChatHistory {
-  constructor(directory, groupId, limit) {
-    if (!/^[a-zA-Z0-9_-]+$/.test(groupId)) {
-      throw new Error("Invalid history group ID");
-    }
-    this.directory = directory;
-    this.path = join(directory, `${groupId}.jsonl`);
-    this.limit = limit;
+export async function readHistory(directory, groupId) {
+  const path = historyPath(directory, groupId);
+  let contents;
+  try {
+    contents = await readFile(path, {
+      flag: constants.O_RDONLY | constants.O_NOFOLLOW
+    });
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw new Error(`Cannot read ${path}: ${error.code}`);
   }
+  return parseHistory(contents, path);
+}
 
-  async read() {
-    let contents;
-    try {
-      contents = await readFile(this.path, {
-        flag: constants.O_RDONLY | constants.O_NOFOLLOW
-      });
-    } catch (error) {
-      if (error.code === "ENOENT") return [];
-      throw new Error(`Cannot read ${this.path}: ${error.code}`);
-    }
-    return parseHistory(contents, this.path).slice(-this.limit);
+export async function saveHistory(directory, groupId, conversation) {
+  const path = historyPath(directory, groupId);
+  const contents = conversation
+    .map(message => JSON.stringify(message) + "\n").join("");
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await writeFile(temporary, contents, { flag: "wx", mode: 0o600 });
+    await rename(temporary, path);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {});
+    throw new Error(`Cannot save ${path}: ${error.code}`);
   }
+}
 
-  async contextForNewMessage(id) {
-    const history = await this.read();
-    // Even the oldest retained message may be the one being redelivered.
-    if (history.some(message => message.id === id)) return null;
-    return history.length === this.limit ? history.slice(1) : history;
+function historyPath(directory, groupId) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(groupId)) {
+    throw new Error("Invalid history group ID");
   }
-
-  async save(conversation) {
-    const contents = conversation.slice(-this.limit)
-      .map(message => JSON.stringify(message) + "\n").join("");
-    const temporary = `${this.path}.${randomUUID()}.tmp`;
-    try {
-      await mkdir(this.directory, { recursive: true, mode: 0o700 });
-      await writeFile(temporary, contents, { flag: "wx", mode: 0o600 });
-      await rename(temporary, this.path);
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => {});
-      throw new Error(`Cannot save ${this.path}: ${error.code}`);
-    }
-  }
+  return join(directory, `${groupId}.jsonl`);
 }
 
 function parseHistory(contents, path) {

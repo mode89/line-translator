@@ -109,6 +109,17 @@ describe("LINE webhook", { timeout: 10000 }, () => {
     ]);
   });
 
+  it("handles missing user IDs and quote tokens", async t => {
+    const bot = await listen(t);
+    const event = groupMessage("hi");
+    delete event.source.userId;
+    delete event.message.quoteToken;
+    await bot.send(event);
+    assert.equal(bot.calls.some(call => call.url.includes("/member/")), false);
+    assert.equal(bot.prompts[0].at(-1).content, "Unknown: hi");
+    assert.deepEqual(bot.replies[0].messages, [{ type: "text", text: "T" }]);
+  });
+
   it("retains accepted replies even if LINE's body fails", async t => {
     const bot = await listen(t, {
       lineReply: () => responseWithBrokenBody(200)
