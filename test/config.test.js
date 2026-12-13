@@ -6,11 +6,11 @@ import { settings } from "./support/fakes.js";
 
 it("defaults only omitted options and preserves model suffixes", () => {
   assert.deepEqual(validateConfig(settings), {
-    ...settings, ip: "127.0.0.1", port: 27483, historyLength: 100
+    ...settings, ip: "127.0.0.1", port: 27483
   });
   for (const port of [1, 65535]) {
     const config = {
-      ...settings, ip: "::1", port, historyLength: 1, allowedGroupId: "G1"
+      ...settings, ip: "::1", port, allowedGroupId: "G1"
     };
     assert.deepEqual(validateConfig(config), config);
   }
@@ -26,12 +26,13 @@ it("includes all supported settings in a usable example", async () => {
 it("reports all errors together without echoing values", () => {
   const config = {
     lineChannelSecret: "private", lineChannelAccessToken: ["private"],
-    openRouterApiKey: "  ", allowedGroupID: "private", ip: "private",
+    openRouterApiKey: "  ", openRouterModel: "old",
+    allowedGroupID: "private", ip: "private",
     port: 0, historyLength: -1, allowedGroupId: null
   };
   assert.throws(() => validateConfig(config), error => {
     for (const key of [
-      "lineChannelAccessToken", "openRouterApiKey", "openRouterModel",
+      "lineChannelAccessToken", "openRouterApiKey", "openRouterModel", "model",
       "allowedGroupID", "allowedGroupId", "ip", "port", "historyLength"
     ]) assert.match(error.message, new RegExp(`\\b${key}\\b`));
     assert.doesNotMatch(error.message, /private/);
@@ -59,7 +60,6 @@ it("requires nonempty strings for all required settings", () => {
 it("rejects invalid optional settings", () => {
   checkInvalidValues("ip", [null, "localhost", "0.0.0.256", 1]);
   checkInvalidValues("port", [null, 0, 65536, 3.5, "80"]);
-  checkInvalidValues("historyLength", [null, 0, -1, 2.5, "1"]);
   checkInvalidValues("allowedGroupId", [null, "", "  ", false]);
 });
 

@@ -1,26 +1,16 @@
 import { execute } from "./effects.js";
 import { update } from "./update.js";
 
-export async function handleMessage(lineEvent, config, historyDir) {
+export async function handleMessage(event, runtime) {
+  if (Date.now() >= event.answerBy) {
+    console.error("Message expired before processing");
+    return;
+  }
   let state = {};
-  let event = messageReceived(lineEvent, config.historyLength);
   while (event !== null) {
     const next = update(state, event);
     state = next.state;
     if (next.effect === null) return;
-    event = await execute(next.effect, config, historyDir);
+    event = await execute(next.effect, runtime);
   }
-}
-
-function messageReceived({ source, message, replyToken }, historyLength) {
-  return {
-    type: "messageReceived",
-    groupId: source.groupId,
-    userId: source.userId,
-    messageId: message.id,
-    text: message.text,
-    replyToken,
-    quoteToken: message.quoteToken,
-    historyLength
-  };
 }

@@ -1,18 +1,20 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { readMetadata } from "../src/storage.js";
 import {
   groupMessage, post, settings, temporaryDirectory
 } from "./support/fakes.js";
 
 const launcher = fileURLToPath(new URL("../scripts/serve", import.meta.url));
-const provider = new URL("./support/pending-model.js", import.meta.url);
+const holdReply = new URL("./support/pending-reply.js", import.meta.url);
+const holdPi = new URL("./support/pending-pi.js", import.meta.url);
 
 describe("scripts/serve", { timeout: 15000 }, () => {
   it("rejects missing, broken and invalid configuration safely", async t => {
@@ -23,6 +25,33 @@ describe("scripts/serve", { timeout: 15000 }, () => {
       assert.doesNotMatch(bot.errors(), /private/);
     }
   });
+
+  it("fails startup without Pi on PATH", async t => {
+    const bot = await launch(t, JSON.stringify(settings), { missingPi: true });
+    assert.equal(await bot.exit, 1);
+    assert.match(bot.errors(), /Pi unavailable/);
+  });
+
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    it(`reaps a pending version probe on ${signal}`, async t => {
+      const probe = `#!${process.execPath}
+const { writeFileSync } = require("node:fs");
+const guard = setTimeout(() => process.exit(1), 2000);
+process.on("SIGTERM", () => {
+  clearTimeout(guard);
+  writeFileSync("stopped", String(process.pid));
+});
+console.log("1.10.0");
+process.kill(process.ppid, "${signal}");
+`;
+      const bot = await launch(t, JSON.stringify(settings), { probe });
+      assert.equal(await bot.exit, 0);
+      const file = join(bot.directory, "work/stopped");
+      const pid = Number(await readFile(file, "utf8"));
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+      assert.doesNotMatch(bot.errors(), /Startup failed/);
+    });
+  }
 
   it("runs outside the checkout and reports a busy port", async t => {
     const port = await freePort();
@@ -39,16 +68,47 @@ describe("scripts/serve", { timeout: 15000 }, () => {
   });
 
   it("drains pending work on SIGTERM before exiting", async t => {
-    const bot = await shuttingDown(t);
-    bot.child.stdin.write("answer");
-    assert.equal(await bot.exit, 0);
-    const path = join(bot.directory, "history/G1.jsonl");
-    assert.equal(JSON.parse(await readFile(path, "utf8")).reply, "Hello");
-    assert.doesNotMatch(bot.errors(), /private|Hello/);
+    const bot = await pendingReplyOnSigterm(t);
+    await finishReply(bot);
   });
 
-  it("forces exit at 60 seconds with a pending request", async t => {
-    const bot = await shuttingDown(t);
+  it("drains active Pi work on terminal Ctrl+C", async t => {
+    if (process.platform === "win32") return t.skip("POSIX process groups");
+    const bot = await submitMessage(t, {
+      model: `process.kill(-process.ppid, "SIGINT");
+              setImmediate(() => console.log("Hello"));`
+    });
+    await bot.wait(/Reply pending/);
+    await finishReply(bot);
+  });
+
+  it("reaps active Pi on forced shutdown", { timeout: 5000 }, async t => {
+    const bot = await submitMessage(t, {
+      preload: holdPi,
+      model: `
+        process.on("SIGTERM", () => {});
+        setTimeout(() => process.exit(1), 10000);
+        require("node:fs").writeFileSync("pid", String(process.pid));
+        process.kill(process.ppid, "SIGUSR2");`
+    });
+    await bot.wait(/Pi pending/);
+    const pid = Number(await readFile(join(bot.directory, "work/pid"), "utf8"));
+    t.after(() => {
+      try { process.kill(pid, "SIGKILL"); } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    });
+    bot.child.kill("SIGTERM");
+    await bot.wait(/Shutting down/);
+    bot.child.stdin.end(String(pid));
+    await bot.wait(/Shutdown complete/);
+    assert.equal(await bot.exit, 0);
+    assert.match(bot.errors(), /Pi failed: shutdown/);
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  });
+
+  it("forces exit at 90 seconds with a pending request", async t => {
+    const bot = await pendingReplyOnSigterm(t);
     bot.child.stdin.write("deadline");
     await bot.wait(/Before deadline/);
     assert.equal(await bot.exit, 1);
@@ -56,19 +116,32 @@ describe("scripts/serve", { timeout: 15000 }, () => {
   });
 });
 
-async function shuttingDown(t) {
+async function submitMessage(t, { preload = holdReply, model } = {}) {
   const port = await freePort();
   const config = JSON.stringify({ ...settings, port });
-  const bot = await launch(t, config, { pendingModel: true });
+  const bot = await launch(t, config, { preload, model });
   await bot.wait(/Listening/);
   const events = [groupMessage("private")];
   const url = `http://127.0.0.1:${port}`;
   assert.equal((await post(url, JSON.stringify({ events }))).status, 200);
-  await bot.wait(/Model pending/);
+  return { ...bot, url };
+}
+
+async function pendingReplyOnSigterm(t) {
+  const bot = await submitMessage(t);
+  await bot.wait(/Reply pending/);
   bot.child.kill("SIGTERM");
   await bot.wait(/Shutting down/);
-  await assert.rejects(post(url, '{"events":[]}'));
+  await assert.rejects(post(bot.url, '{"events":[]}'));
   return bot;
+}
+
+async function finishReply(bot) {
+  bot.child.stdin.write("answer");
+  await bot.wait(/Shutdown complete/);
+  assert.equal(await bot.exit, 0);
+  assert.deepEqual(await readMetadata(bot.directory, "G1"), ["id-private"]);
+  assert.doesNotMatch(bot.errors(), /private|Hello/);
 }
 
 async function freePort() {
@@ -79,16 +152,28 @@ async function freePort() {
   return port;
 }
 
-async function launch(t, config, { pendingModel = false } = {}) {
+async function launch(t, config, { preload, missingPi, probe, model } = {}) {
   const home = await temporaryDirectory(t);
   const directory = join(home, ".local/share/line-translator");
   await mkdir(directory, { recursive: true });
   if (config) await writeFile(join(directory, "config.json"), config);
+  await symlink(process.execPath, join(home, "node"));
+  if (!missingPi) {
+    await writeFile(join(home, "pi"), probe ?? `#!${process.execPath}
+process.stdin.resume();
+process.stdin.on("end", () => {
+  if (process.argv.includes("--version")) return console.log("1.10.0");
+  ${model ?? 'console.log("Hello");'}
+});
+`, { mode: 0o700 });
+  }
   const child = spawn(launcher, [], {
+    // Give the test bot its own foreground group for simulated Ctrl+C.
+    detached: process.platform !== "win32",
     cwd: home,
     env: {
-      HOME: home, PATH: process.env.PATH,
-      NODE_OPTIONS: pendingModel ? `--import=${provider}` : ""
+      HOME: home, PATH: home, PI_CODING_AGENT_DIR: join(home, "agent"),
+      NODE_OPTIONS: preload ? `--import=${preload}` : ""
     }
   });
   t.after(() => child.kill("SIGKILL"));

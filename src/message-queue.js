@@ -2,7 +2,7 @@ export function createQueue(handleMessage) {
   const lastJobByGroup = new Map();
   return {
     submit(event) {
-      const { groupId } = event.source;
+      const { groupId } = event;
       const previous = lastJobByGroup.get(groupId) ?? Promise.resolve();
       const job = previous.then(() => handleMessage(event))
         .catch(error => {

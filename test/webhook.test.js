@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  acceptWebhook,
   isFromAllowedGroup,
   isSignedByLine,
   isTextMessageWithReplyToken
@@ -31,6 +32,19 @@ describe("isSignedByLine", () => {
   it("rejects a signature that is not base64", () => {
     assert.equal(isSignedByLine(BODY, "%%%", SECRET), false);
   });
+});
+
+it("submits normalized messages with both cutoffs before returning", () => {
+  const event = { ...groupMessage("hi"), timestamp: 1 };
+  const body = Buffer.from(JSON.stringify({ events: [event] }));
+  const submitted = [];
+  const queue = { submit: (...args) => submitted.push(args) };
+  assert.equal(acceptWebhook(body, sign(body), settings, queue, 1200), 200);
+  assert.deepEqual(submitted, [[{
+    type: "messageReceived", groupId: "G1", userId: "U1", messageId: "id-hi",
+    text: "hi", replyToken: "reply-hi", quoteToken: "quote-hi",
+    answerBy: 56200, replyBy: 61200
+  }]]);
 });
 
 describe("event filters", () => {

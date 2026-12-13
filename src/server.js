@@ -4,6 +4,7 @@ const BODY_LIMIT = 1024 * 1024;
 
 export function createWebhookServer(acceptWebhook) {
   const server = createServer(async (request, response) => {
+    const receivedAt = Date.now();
     function send(status) {
       response.writeHead(status).end(STATUS_CODES[status]);
     }
@@ -28,7 +29,8 @@ export function createWebhookServer(acceptWebhook) {
     // so don't yield between this check and submission.
     if (!server.listening) return send(503);
     try {
-      send(acceptWebhook(body, request.headers["x-line-signature"]));
+      const signature = request.headers["x-line-signature"];
+      send(acceptWebhook(body, signature, receivedAt));
     } catch {
       console.error("Webhook processing failed");
       if (!response.headersSent && !response.destroyed) send(500);

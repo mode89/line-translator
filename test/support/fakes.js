@@ -6,8 +6,7 @@ import { join } from "node:path";
 export const settings = {
   lineChannelSecret: "channel-secret",
   lineChannelAccessToken: "line-token",
-  openRouterApiKey: "model-key",
-  openRouterModel: "example/model:low"
+  model: "example/model:low"
 };
 
 export async function temporaryDirectory(t) {
@@ -45,10 +44,6 @@ export function stubFetch(t, respond) {
     return respond(String(url), init);
   });
   return calls;
-}
-
-export function modelAnswer(content) {
-  return Response.json({ choices: [{ message: { content } }] });
 }
 
 export function responseWithBrokenBody(status) {

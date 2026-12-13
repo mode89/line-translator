@@ -4,10 +4,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 export const dataDir = join(homedir(), ".local/share/line-translator");
-const defaults = { ip: "127.0.0.1", port: 27483, historyLength: 100 };
+const defaults = { ip: "127.0.0.1", port: 27483 };
 const required = [
-  "lineChannelSecret", "lineChannelAccessToken",
-  "openRouterApiKey", "openRouterModel"
+  "lineChannelSecret", "lineChannelAccessToken", "model"
 ];
 const known = new Set([
   ...required, ...Object.keys(defaults), "allowedGroupId"
@@ -48,15 +47,12 @@ export function validateConfig(settings) {
   for (const key of required) checkString(key);
   if (Object.hasOwn(settings, "allowedGroupId")) checkString("allowedGroupId");
 
-  const { ip, port, historyLength } = config;
+  const { ip, port } = config;
   if (typeof ip !== "string" || !isIP(ip)) {
     errors.push("ip must be an IP address");
   }
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     errors.push("port must be an integer from 1 to 65535");
-  }
-  if (!Number.isInteger(historyLength) || historyLength < 1) {
-    errors.push("historyLength must be a positive integer");
   }
   if (errors.length) throw new Error(errors.join("; "));
   return config;

@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-export function acceptWebhook(body, signature, config, queue) {
+export function acceptWebhook(body, signature, config, queue, receivedAt) {
   if (!isSignedByLine(body, signature, config.lineChannelSecret)) return 401;
   let payload;
   try {
@@ -12,10 +12,24 @@ export function acceptWebhook(body, signature, config, queue) {
   for (const event of payload.events) {
     if (isTextMessageWithReplyToken(event) &&
         isFromAllowedGroup(event, config.allowedGroupId)) {
-      queue.submit(event);
+      queue.submit(messageReceived(event, receivedAt));
     }
   }
   return 200;
+}
+
+export function messageReceived({ source, message, replyToken }, receivedAt) {
+  return {
+    type: "messageReceived",
+    groupId: source.groupId,
+    userId: source.userId,
+    messageId: message.id,
+    text: message.text,
+    replyToken,
+    quoteToken: message.quoteToken,
+    answerBy: receivedAt + 55_000,
+    replyBy: receivedAt + 60_000
+  };
 }
 
 export function isSignedByLine(body, signature, secret) {

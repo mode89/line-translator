@@ -5,12 +5,12 @@ import { request } from "node:http";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { describe, it } from "node:test";
-import { setTimeout as sleep } from "node:timers/promises";
 import { validateConfig } from "../src/config.js";
 import { createBot } from "../src/index.js";
 import { createWebhookServer } from "../src/server.js";
+import { readMetadata } from "../src/storage.js";
 import {
-  groupMessage, modelAnswer, post, responseWithBrokenBody, settings, sign,
+  groupMessage, post, responseWithBrokenBody, settings, sign,
   silenceConsoleError, stubFetch, temporaryDirectory
 } from "./support/fakes.js";
 
@@ -94,19 +94,16 @@ describe("LINE webhook", { timeout: 10000 }, () => {
     assert.equal(bot.replies.length, 1);
   });
 
-  it("quotes translations and stores only the text LINE received", async t => {
+  it("quotes and truncates translations but stores only IDs", async t => {
     const answer = "x".repeat(4999) + "😀";
-    const bot = await listen(t, { answer: () => modelAnswer(answer) });
+    const bot = await listen(t, { answer: () => answer });
     await bot.send(groupMessage("こんにちは"));
-    assert.match(bot.prompts[0][0].content, /^You translate messages/);
     const text = answer.slice(0, 4999);
     assert.deepEqual(bot.replies, [{
       replyToken: "reply-こんにちは",
       messages: [{ type: "text", text, quoteToken: "quote-こんにちは" }]
     }]);
-    assert.deepEqual(await bot.history(), [
-      { id: "id-こんにちは", sender: "Alice", text: "こんにちは", reply: text }
-    ]);
+    assert.deepEqual(await bot.ids(), ["id-こんにちは"]);
   });
 
   it("handles missing user IDs and quote tokens", async t => {
@@ -116,7 +113,7 @@ describe("LINE webhook", { timeout: 10000 }, () => {
     delete event.message.quoteToken;
     await bot.send(event);
     assert.equal(bot.calls.some(call => call.url.includes("/member/")), false);
-    assert.equal(bot.prompts[0].at(-1).content, "Unknown: hi");
+    assert.equal(bot.prompts[0], '---\nsender: "Unknown"\n---\nhi');
     assert.deepEqual(bot.replies[0].messages, [{ type: "text", text: "T" }]);
   });
 
@@ -127,47 +124,32 @@ describe("LINE webhook", { timeout: 10000 }, () => {
     const event = groupMessage("hi");
     await bot.send(event, event);
     assert.equal(bot.replies.length, 1);
-    assert.equal((await bot.history())[0].reply, "T");
+    assert.deepEqual(await bot.ids(), ["id-hi"]);
   });
 
   it("marks service messages and saves successful answers", async t => {
     const bot = await listen(t);
     await bot.send(groupMessage("． 何？"));
-    const [instructions, message] = bot.prompts[0];
-    assert.match(instructions.content, /^You are the translator/);
-    assert.equal(message.content, "Alice (to you): 何？");
+    assert.equal(bot.prompts[0],
+      '---\nsender: "Alice"\nservice: true\n---\n何？');
     assert.deepEqual(bot.replies[0].messages, [
       { type: "text", text: "T", quoteToken: "quote-． 何？" }
     ]);
-    assert.deepEqual(await bot.history(), [{
-      id: "id-． 何？", sender: "Alice", text: "何？", isService: true, reply: "T"
-    }]);
+    assert.deepEqual(await bot.ids(), ["id-． 何？"]);
   });
 
-  it("retains deliberate silence and bounds the next prompt", async t => {
-    const bot = await listen(t, {
-      historyLength: 2, answer: () => modelAnswer("NO_RESPONSE")
-    });
-    await bot.send(...["one", "two", "three"].map(text => groupMessage(text)));
+  it("deduplicates deliberate silence without a reply", async t => {
+    const bot = await listen(t, { answer: () => "NO_RESPONSE" });
+    await bot.send(groupMessage("one"), groupMessage("one"));
     assert.deepEqual(bot.replies, []);
-    assert.deepEqual(await bot.history(), [
-      { id: "id-two", sender: "Alice", text: "two" },
-      { id: "id-three", sender: "Alice", text: "three" }
-    ]);
-    assert.deepEqual(bot.prompts[2].slice(1), [
-      { role: "user", content: "Alice: two" },
-      { role: "assistant", content: "NO_RESPONSE" },
-      { role: "user", content: "Alice: three" }
-    ]);
-    await bot.send(groupMessage("one"));
-    assert.equal(bot.prompts.length, 4);
+    assert.deepEqual(await bot.ids(), ["id-one"]);
+    assert.equal(bot.prompts.length, 1);
   });
 
-  it("keeps failed interactions out of storage and later prompts", async t => {
+  it("does not record failures or fallback deliveries", async t => {
     const errors = silenceConsoleError(t);
     let modelResponse, lineStatus;
     const bot = await listen(t, {
-      historyLength: 2,
       answer: () => modelResponse,
       lineReply: () => new Response("private", { status: lineStatus })
     });
@@ -176,113 +158,107 @@ describe("LINE webhook", { timeout: 10000 }, () => {
       lineStatus = replyStatus;
       await bot.send(groupMessage(text));
     }
-    await send("first", modelAnswer("one"));
-    await send("second", modelAnswer("two"));
-    const original = await bot.history();
-    assert.equal(original.length, 2);
-
-    await send("private", new Response("private", { status: 500 }));
-    await send("empty", modelAnswer(" "));
-    await send(".private", new Response("private", { status: 500 }));
-    await send(".decline", modelAnswer("NO_RESPONSE"));
-    await send("bad", modelAnswer("undelivered"), 400);
-    assert.deepEqual(await bot.history(), original);
-    const fallback = "Sorry, I couldn't answer that right now.";
+    await send("first", "one");
+    await send("second", "two");
+    await send("private", null);
+    await send(".private", null);
+    await send(".decline", "NO_RESPONSE");
+    await send("bad", "undelivered", 400);
+    assert.deepEqual(await bot.ids(), ["id-first", "id-second"]);
+    const fallback = "⚠️ Sorry, I couldn't answer that right now.";
     assert.deepEqual(bot.replies.map(reply => reply.messages[0].text),
       ["one", "two", fallback, fallback, "undelivered"]);
-    await send("last", modelAnswer("ok"));
-    assert.deepEqual(bot.prompts.at(-1).slice(1), [
-      { role: "user", content: "Alice: second" },
-      { role: "assistant", content: "two" },
-      { role: "user", content: "Alice: last" }
-    ]);
+    await send("bad", "ok");
+    assert.deepEqual(await bot.ids(), ["id-first", "id-second", "id-bad"]);
     const logs = errors.mock.calls.flatMap(call => call.arguments).join(" ");
-    assert.doesNotMatch(logs, /private|undelivered|model-key|line-token/);
+    assert.doesNotMatch(logs, /private|undelivered|line-token/);
   });
 
-  it("discards partial answers when OpenRouter reports failure", async t => {
-    silenceConsoleError(t);
-    const error = { message: "provider failed" };
-    const message = { content: "partial" };
-    let modelResponse = modelAnswer("old");
+  it("charges queue time and skips expired work before lookup", async t => {
+    const log = silenceConsoleError(t);
+    let now = 1000;
+    t.mock.method(Date, "now", () => now);
+    const deadlines = [];
     const bot = await listen(t, {
-      historyLength: 1, answer: () => modelResponse
+      answer(input, deadline) {
+        deadlines.push(deadline);
+        now += 30000;
+        return deadlines.length === 1 ? "T" : null;
+      }
     });
-    await bot.send(groupMessage("first"));
-    const original = await bot.history();
-    assert.equal(original.length, 1);
-    modelResponse = Response.json({ error, choices: [{ message }] });
-    await bot.send(groupMessage("completion error"));
-    modelResponse = Response.json({
-      choices: [{ error, message: { content: "NO_RESPONSE" } }]
-    });
-    await bot.send(groupMessage("choice error"));
-    modelResponse = Response.json({
-      choices: [{ finish_reason: "error", message }]
-    });
-    await bot.send(groupMessage(".ask"));
-    assert.deepEqual(bot.replies.map(reply => reply.messages[0].text),
-      ["old", "Sorry, I couldn't answer that right now."]);
-    assert.deepEqual(await bot.history(), original);
+    await bot.send(groupMessage("first"), groupMessage("second"),
+      groupMessage(".expired"));
+    assert.deepEqual(deadlines, [56000, 56000]);
+    assert.equal(bot.calls.filter(c => c.url.includes("/member/")).length, 2);
+    assert.equal(bot.replies.length, 1);
+    assert.match(log.mock.calls[0].arguments[0], /expired/);
   });
 
   it("acknowledges immediately and serializes only the same group", async t => {
     const pending = Promise.withResolvers();
     const started = Promise.withResolvers();
-    function answer(messages) {
-      if (messages.at(-1).content === "Alice: first") {
+    function answer(input) {
+      if (input.endsWith("\nfirst")) {
         started.resolve();
         return pending.promise;
       }
-      return modelAnswer("T");
+      return "T";
     }
-    const bot = await listen(t, { answer });
+    const otherReply = Promise.withResolvers();
+    const bot = await listen(t, {
+      answer,
+      lineReply({ replyToken }) {
+        if (replyToken === "reply-other") otherReply.resolve();
+        return new Response();
+      }
+    });
     const first = groupMessage("first");
     const accepted = bot.submit(first);
     await started.promise;
     await accepted;
     await bot.submit(first, groupMessage("second", "U2"));
     await bot.submit(groupMessage("other", "U2", "G2"));
-    while (true) {
-      try {
-        assert.equal((await bot.history("G2")).length, 1);
-        break;
-      } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-        await sleep(10, undefined, { signal: t.signal });
-      }
-    }
+    await otherReply.promise;
     assert.equal(bot.prompts.length, 2);
     assert.equal(bot.replies[0].replyToken, "reply-other");
-    pending.resolve(modelAnswer("Hello"));
+    pending.resolve("Hello");
     await bot.drain();
     assert.equal(bot.prompts.length, 3);
-    assert.deepEqual(bot.prompts[2].slice(1), [
-      { role: "user", content: "Alice: first" },
-      { role: "assistant", content: "Hello" },
-      { role: "user", content: "Bob: second" }
-    ]);
-    assert.deepEqual((await bot.history()).map(m => m.reply), ["Hello", "T"]);
+    assert.equal(bot.prompts[2], '---\nsender: "Bob"\n---\nsecond');
+    assert.deepEqual(await bot.ids(), ["id-first", "id-second"]);
+    assert.deepEqual(await bot.ids("G2"), ["id-other"]);
     assert.equal(bot.calls.filter(c => c.url.includes("/member/")).length, 3);
   });
 
-  it("uses acceptance order rather than connection order", async t => {
-    const bot = await listen(t);
+  it("orders by acceptance but starts the clock on receipt", async t => {
+    let now = 1000;
+    t.mock.method(Date, "now", () => now);
+    const deadlines = [];
+    const bot = await listen(t, {
+      answer(input, deadline) {
+        deadlines.push(deadline);
+        return "T";
+      }
+    });
     const body = JSON.stringify({ events: [groupMessage("slow")] });
     const signature = sign(body);
     const slow = request(`${bot.url}/webhook`, {
       method: "POST", headers: { "x-line-signature": signature }
     });
-    await new Promise(resolve => slow.write(body.slice(0, 1), resolve));
+    const received = once(bot.server, "request");
+    slow.write(body.slice(0, 1));
+    await received;
+    now += 10000;
     await bot.send(groupMessage("fast"));
     slow.end(body.slice(1));
     const [response] = await once(slow, "response");
     response.resume();
     await bot.drain();
-    assert.deepEqual((await bot.history()).map(m => m.text), ["fast", "slow"]);
+    assert.deepEqual(await bot.ids(), ["id-fast", "id-slow"]);
+    assert.deepEqual(deadlines, [66000, 56000]);
   });
 
-  it("skips corrupt history until repaired while other groups run", async t => {
+  it("skips corrupt metadata until repair while other groups run", async t => {
     const errors = silenceConsoleError(t);
     const bot = await listen(t);
     await bot.send(groupMessage("first"));
@@ -292,14 +268,14 @@ describe("LINE webhook", { timeout: 10000 }, () => {
     assert.equal(bot.calls.length, count);
     assert.equal(await readFile(bot.path, "utf8"), "private{");
     const log = errors.mock.calls[0].arguments.join(" ");
-    assert.match(log, /G1.jsonl.*line 1/);
+    assert.match(log, /G1\/meta.jsonl.*line 1/);
     assert.doesNotMatch(log, /private/);
     await bot.send(groupMessage("other", "U2", "G2"));
-    assert.equal((await bot.history("G2"))[0].text, "other");
-    const edit = { id: "edited", sender: "Alice", text: "edited" };
+    assert.deepEqual(await bot.ids("G2"), ["id-other"]);
+    const edit = { messageId: "edited" };
     await writeFile(bot.path, JSON.stringify(edit));
     await bot.send(groupMessage("blocked"));
-    assert.equal(bot.prompts.at(-1)[1].content, "Alice: edited");
+    assert.deepEqual(await bot.ids(), ["edited", "id-blocked"]);
   });
 });
 
@@ -311,13 +287,19 @@ async function listenOnLoopback(t, server) {
 }
 
 async function listen(t, {
-  answer = () => modelAnswer("T"),
+  answer = () => "T",
   lineReply = () => new Response(),
   ...options
 } = {}) {
   const directory = await temporaryDirectory(t);
   const config = validateConfig({ ...settings, ...options });
-  const { server, drain } = createBot(config, directory);
+  const pi = {
+    ask({ input, deadline }) {
+      prompts.push(input);
+      return answer(input, deadline);
+    }
+  };
+  const { server, drain } = createBot(config, directory, pi);
   const url = await listenOnLoopback(t, server);
   const replies = [];
   const prompts = [];
@@ -325,11 +307,6 @@ async function listen(t, {
     if (url.includes("/member/")) {
       const displayName = url.endsWith("U1") ? "Alice" : "Bob";
       return Response.json({ displayName });
-    }
-    if (url.startsWith("https://openrouter.ai/")) {
-      const { messages } = JSON.parse(init.body);
-      prompts.push(messages);
-      return answer(messages);
     }
     const reply = JSON.parse(init.body);
     replies.push(reply);
@@ -340,16 +317,12 @@ async function listen(t, {
     assert.equal(response.status, 200);
   }
   return {
-    url, drain, calls, replies, prompts, submit,
-    path: join(directory, "history/G1.jsonl"),
+    url, server, drain, calls, replies, prompts, submit,
+    path: join(directory, "sessions/G1/meta.jsonl"),
     async send(...events) {
       await submit(...events);
       await drain();
     },
-    async history(group = "G1") {
-      const path = join(directory, "history", `${group}.jsonl`);
-      const contents = await readFile(path, "utf8");
-      return contents.trimEnd().split("\n").map(JSON.parse);
-    }
+    ids: (group = "G1") => readMetadata(directory, group)
   };
 }

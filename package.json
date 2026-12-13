@@ -3,6 +3,7 @@
   "engines": { "node": ">=24" },
   "scripts": {
     "test": "node --test test/*.test.js",
+    "test:integration": "node --test test/integration/*.test.js",
     "lint": "eslint"
   },
   "devDependencies": {

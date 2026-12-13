@@ -1,20 +1,31 @@
-import { parseMessageText } from "./service-message.js";
+import { recentIds } from "./processed-messages.js";
+import {
+  formatMessage, parseMessageText, SERVICE_FAILURE_TEXT
+} from "./service-message.js";
 
 export function update(state, event) {
   switch (event.type) {
     case "messageReceived":
       return beginMessage(event);
-    case "historyLoaded":
-      return selectContext(state, event.history);
+    case "metadataLoaded":
+      return checkDuplicate(state, event.ids);
     case "senderNameFetched":
       return requestAnswer(state, event.sender);
     case "answerReceived":
-      return sendAnswer(state, event.text);
+      return {
+        state,
+        effect: { type: "sendReply", ...delivery(state), text: event.text }
+      };
     case "silenceRequested":
     case "answerFailed":
-      return withoutAnswer(state, event.type);
+      if (state.isService) {
+        return finish({
+          type: "sendFallback", ...delivery(state), text: SERVICE_FAILURE_TEXT
+        });
+      }
+      return event.type === "silenceRequested" ? recordId(state) : finish();
     case "replyAccepted":
-      return saveReply(state, event.text);
+      return recordId(state);
     case "replyFailed":
       return finish();
     default:
@@ -25,49 +36,37 @@ export function update(state, event) {
 function beginMessage({ type, ...message }) {
   return {
     state: message,
-    effect: { type: "loadHistory", groupId: message.groupId }
+    effect: { type: "loadMetadata", groupId: message.groupId }
   };
 }
 
-function selectContext({ historyLength, userId, ...message }, history) {
-  const retained = history.slice(-historyLength);
-  if (retained.some(record => record.id === message.messageId)) return finish();
-
-  const earlier = retained.length === historyLength
-    ? retained.slice(1) : retained;
+function checkDuplicate({ userId, ...message }, ids) {
+  const retained = recentIds(ids);
+  if (retained.includes(message.messageId)) return finish();
   return {
-    state: { ...message, earlier },
+    state: { ...message, ids: retained },
     effect: { type: "fetchSenderName", groupId: message.groupId, userId }
   };
 }
 
-function requestAnswer({ earlier, messageId, text, ...delivery }, sender) {
-  const message = { id: messageId, sender, ...parseMessageText(text) };
-  const conversation = [...earlier, message];
-  const type = message.isService ? "answerServiceMessage" : "translateMessage";
+function requestAnswer({ text, answerBy, ...state }, sender) {
+  const message = parseMessageText(text);
   return {
-    state: { ...delivery, conversation },
-    effect: { type, conversation }
+    state: { ...state, isService: message.isService === true },
+    effect: {
+      type: "askPi", groupId: state.groupId, deadline: answerBy,
+      input: formatMessage(sender, message)
+    }
   };
 }
 
-function sendAnswer({ replyToken, quoteToken, ...state }, text) {
-  return { state, effect: { type: "sendReply", replyToken, quoteToken, text } };
+function delivery({ replyToken, quoteToken, replyBy }) {
+  return { replyToken, quoteToken, deadline: replyBy };
 }
 
-function withoutAnswer(state, type) {
-  const { groupId, conversation, replyToken, quoteToken } = state;
-  if (conversation.at(-1).isService) {
-    return finish({ type: "sendFallback", replyToken, quoteToken });
-  }
-  if (type === "answerFailed") return finish();
-  return finish({ type: "saveHistory", groupId, conversation });
-}
-
-function saveReply({ groupId, conversation }, reply) {
-  const answered = { ...conversation.at(-1), reply };
+function recordId({ groupId, messageId, ids }) {
   return finish({
-    type: "saveHistory", groupId, conversation: conversation.with(-1, answered)
+    type: "saveMetadata", groupId, ids: recentIds([...ids, messageId])
   });
 }
 
