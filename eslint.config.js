@@ -34,9 +34,9 @@ const testHeaderOnOneLine = {
 };
 
 export default [
-  { ignores: [".wrangler/"] },
+  { ignores: [".worktrees/", ".wrangler/"] },
   {
-    files: ["**/*.js"],
+    files: ["**/*.js", "scripts/serve"],
     plugins: { "@stylistic": stylistic },
     rules: {
       "@stylistic/max-len": ["error", { code: 80 }]

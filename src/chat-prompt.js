@@ -6,8 +6,9 @@ export const NO_RESPONSE = "NO_RESPONSE";
 export const HISTORY_FORMAT = `Each user message is a group message as "sender: text", oldest first. A sender marked "(to you)" wrote a service message: anything addressed to you rather than to the group, such as a question, a request or an instruction. Each of your answers is what you replied to the message before it: a translation, an answer to a service message, or ${NO_RESPONSE} when you did not reply. After a service message, ${NO_RESPONSE} means you could not answer it and the sender was told so.`;
 /* eslint-enable @stylistic/max-len */
 
-// Resolves to the bot's reply to the last message of the conversation, or
-// null when the model answers NO_RESPONSE or nothing, or the request fails.
+// Only an explicit NO_RESPONSE is silence; null means the request failed.
+export const SILENCE = Symbol("deliberate silence");
+
 export async function respondToLatestMessage(
   instructions,
   conversation,
@@ -21,7 +22,7 @@ export async function respondToLatestMessage(
     settings
   );
 
-  return answer === NO_RESPONSE ? null : answer;
+  return answer === NO_RESPONSE ? SILENCE : answer;
 }
 
 // Turns alternate user/assistant; the new message is last, unanswered.
@@ -43,6 +44,7 @@ function toUserMessage({ sender, text, isService }) {
   return { role: "user", content: `${author}: ${text}` };
 }
 
+// Only edited history can lack a service reply; failures aren't saved.
 function toAssistantMessage({ reply }) {
   return { role: "assistant", content: reply ?? NO_RESPONSE };
 }

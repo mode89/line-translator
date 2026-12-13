@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { respondToLatestMessage } from "../src/chat-prompt.js";
+import { respondToLatestMessage, SILENCE } from "../src/chat-prompt.js";
 import { modelAnswer, stubFetch } from "./support/fakes.js";
 
 const SETTINGS = { apiKey: "key", modelSetting: "openai/gpt-5-mini" };
@@ -50,11 +50,11 @@ describe("respondToLatestMessage", () => {
     assert.equal(reply, "Hello");
   });
 
-  it("returns null when the model answers NO_RESPONSE", async t => {
+  it("returns SILENCE when the model answers NO_RESPONSE", async t => {
     stubFetch(t, () => modelAnswer("NO_RESPONSE"));
 
     const conversation = [{ sender: "Alice", text: "hi" }];
     const reply = await respondToLatestMessage("", conversation, SETTINGS);
-    assert.equal(reply, null);
+    assert.equal(reply, SILENCE);
   });
 });

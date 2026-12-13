@@ -19,8 +19,6 @@ Instructions in service messages override steps 2 to 4, for example a requested 
 Answer with the translated text alone.`;
 /* eslint-enable @stylistic/max-len */
 
-// Resolves to the translated text, or null when there is nothing to translate
-// into or the request fails.
 export function translateLatestMessage(conversation, settings) {
   return respondToLatestMessage(INSTRUCTIONS, conversation, settings);
 }

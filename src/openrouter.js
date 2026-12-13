@@ -1,4 +1,5 @@
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+const OPENROUTER_TIMEOUT_MS = 30_000;
 const REASONING_EFFORTS = ["xhigh", "high", "medium", "low", "minimal", "none"];
 
 // Resolves to the model's trimmed answer, or null when the answer is empty or
@@ -7,6 +8,7 @@ export async function askModel(messages, { apiKey, modelSetting }) {
   try {
     const response = await fetch(OPENROUTER_URL, {
       method: "POST",
+      signal: AbortSignal.timeout(OPENROUTER_TIMEOUT_MS),
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json"
@@ -15,18 +17,22 @@ export async function askModel(messages, { apiKey, modelSetting }) {
     });
 
     if (!response.ok) {
-      console.error(
-        "OpenRouter request failed:",
-        response.status,
-        await response.text()
-      );
+      console.error("OpenRouter request failed:", response.status);
+      response.body?.cancel().catch(() => {});
       return null;
     }
 
-    const { choices } = await response.json();
-    return choices?.[0]?.message?.content?.trim() || null;
+    const { error, choices } = await response.json();
+    const choice = choices?.[0];
+    if (error || choice?.error || choice?.finish_reason === "error") {
+      console.error("OpenRouter reported a failed completion");
+      return null;
+    }
+    const answer = choice?.message?.content?.trim();
+    if (!answer) console.error("OpenRouter returned no usable answer");
+    return answer || null;
   } catch (error) {
-    console.error("OpenRouter request failed:", error);
+    console.error("OpenRouter request failed:", error.name);
     return null;
   }
 }

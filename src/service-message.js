@@ -28,7 +28,6 @@ export function parseMessageText(text) {
     : { text };
 }
 
-// Resolves to the answer, or null when the request fails or yields none.
 export function answerServiceMessage(conversation, settings) {
   return respondToLatestMessage(INSTRUCTIONS, conversation, settings);
 }

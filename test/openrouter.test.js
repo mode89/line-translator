@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { askModel, parseModelSetting } from "../src/openrouter.js";
 import {
   modelAnswer,
+  responseWithBrokenBody,
   silenceConsoleError,
   stubFetch
 } from "./support/fakes.js";
@@ -33,17 +34,19 @@ describe("askModel", () => {
   });
 
   it("returns null when the answer is empty", async t => {
+    silenceConsoleError(t);
     stubFetch(t, () => Response.json({ choices: [] }));
 
     assert.equal(await askModel(MESSAGES, SETTINGS), null);
   });
 
-  it("returns null and logs when OpenRouter answers with an error", async t => {
-    stubFetch(t, () => new Response("no credits", { status: 402 }));
+  it("logs only the OpenRouter status if body cleanup also fails", async t => {
+    stubFetch(t, () => responseWithBrokenBody(402));
     const logged = silenceConsoleError(t);
 
     assert.equal(await askModel(MESSAGES, SETTINGS), null);
     assert.equal(logged.mock.callCount(), 1);
+    assert.equal(logged.mock.calls[0].arguments.at(-1), 402);
   });
 
   it("returns null and logs when the request fails", async t => {

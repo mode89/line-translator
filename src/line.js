@@ -1,104 +1,58 @@
 const LINE_MAX_TEXT_LENGTH = 5000;
 const UNKNOWN_SENDER = "Unknown";
-
-export async function isSignedByLine(rawBody, signature, channelSecret) {
-  if (!signature) {
-    return false;
-  }
-
-  let sentDigest;
-
-  try {
-    sentDigest = Uint8Array.from(atob(signature), c => c.charCodeAt(0));
-  } catch {
-    return false;
-  }
-
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(channelSecret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["verify"]
-  );
-
-  return crypto.subtle.verify("HMAC", key, sentDigest, rawBody);
-}
-
-export function isTextMessageWithReplyToken(event) {
-  return (
-    event.type === "message" &&
-    event.message?.type === "text" &&
-    Boolean(event.replyToken)
-  );
-}
-
-export function isFromGroup(event) {
-  return Boolean(event.source?.groupId);
-}
-
-export function isFromAllowedGroup(event, allowedGroupId) {
-  return !allowedGroupId || event.source?.groupId === allowedGroupId;
-}
+const LINE_TIMEOUT_MS = 5000;
 
 export async function fetchGroupMemberName(accessToken, groupId, userId) {
-  if (!userId) {
-    return UNKNOWN_SENDER;
-  }
+  if (!userId) return UNKNOWN_SENDER;
 
   try {
     const response = await fetch(
       `https://api.line.me/v2/bot/group/${groupId}/member/${userId}`,
-      { headers: { Authorization: `Bearer ${accessToken}` } }
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(LINE_TIMEOUT_MS)
+      }
     );
-
     if (!response.ok) {
-      console.error(
-        "LINE member lookup failed:",
-        response.status,
-        await response.text()
-      );
+      console.error("LINE member lookup failed:", response.status);
+      response.body?.cancel().catch(() => {});
       return UNKNOWN_SENDER;
     }
-
-    return (await response.json()).displayName ?? UNKNOWN_SENDER;
+    const { displayName } = await response.json();
+    return typeof displayName === "string" ? displayName : UNKNOWN_SENDER;
   } catch (error) {
-    console.error("LINE member lookup failed:", error);
+    console.error("LINE member lookup failed:", error.name);
     return UNKNOWN_SENDER;
   }
 }
 
-// Resolves to whether LINE accepted the reply.
+// Resolves to the exact text accepted by LINE, or null on failure.
 export async function replyToLine(accessToken, replyToken, text, quoteToken) {
+  const reply = truncateForLine(text);
   try {
     const response = await fetch(
       "https://api.line.me/v2/bot/message/reply",
       {
         method: "POST",
+        signal: AbortSignal.timeout(LINE_TIMEOUT_MS),
         headers: {
           Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json"
         },
         body: JSON.stringify({
           replyToken,
-          messages: [{ type: "text", text: truncateForLine(text), quoteToken }]
+          messages: [{ type: "text", text: reply, quoteToken }]
         })
       }
     );
-
-    if (!response.ok) {
-      console.error(
-        "LINE reply failed:",
-        response.status,
-        await response.text()
-      );
-    }
-
-    return response.ok;
+    // Delivery is decided by the status, not cleanup of the unused body.
+    response.body?.cancel().catch(() => {});
+    if (response.ok) return reply;
+    console.error("LINE reply failed:", response.status);
   } catch (error) {
-    console.error("LINE reply failed:", error);
-    return false;
+    console.error("LINE reply failed:", error.name);
   }
+  return null;
 }
 
 export function truncateForLine(text) {

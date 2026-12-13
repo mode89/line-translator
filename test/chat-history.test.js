@@ -1,95 +1,88 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import { ChatHistory, historyLength } from "../src/chat-history.js";
-import { createStorage } from "./support/fakes.js";
+import {
+  mkdir, readFile, readdir, symlink, unlink, writeFile
+} from "node:fs/promises";
+import { join } from "node:path";
+import { it } from "node:test";
+import { ChatHistory } from "../src/chat-history.js";
+import { temporaryDirectory } from "./support/fakes.js";
 
-const createChatHistory = (env = {}) =>
-  new ChatHistory({ storage: createStorage() }, env);
+const entry = id => ({ id, sender: "Alice", text: `hi\n${id}` });
 
-const entry = id => ({ id, sender: "Alice", text: `text ${id}` });
-
-describe("ChatHistory", () => {
-  it("returns stored messages, oldest first, with the new one", async () => {
-    const history = createChatHistory();
-
-    await history.addMessage(entry("m1"));
-    const conversation = await history.addMessage(entry("m2"));
-
-    assert.deepEqual(conversation, [entry("m1"), entry("m2")]);
-    assert.deepEqual(await history.getHistory(), conversation);
-  });
-
-  it("ignores a redelivered message and resolves to null", async () => {
-    const history = createChatHistory();
-    await history.addMessage(entry("m1"));
-
-    assert.equal(await history.addMessage(entry("m1")), null);
-    assert.deepEqual(await history.getHistory(), [entry("m1")]);
-  });
-
-  it("keeps only the latest HISTORY_LENGTH messages", async () => {
-    const history = createChatHistory({ HISTORY_LENGTH: "3" });
-
-    for (const id of ["m1", "m2", "m3", "m4"]) {
-      await history.addMessage(entry(id));
-    }
-
-    assert.deepEqual(await history.getHistory(), [
-      entry("m2"),
-      entry("m3"),
-      entry("m4")
-    ]);
-  });
-
-  it("starts empty and can be cleared", async () => {
-    const history = createChatHistory();
-    assert.deepEqual(await history.getHistory(), []);
-
-    await history.addMessage(entry("m1"));
-    await history.clearHistory();
-
-    assert.deepEqual(await history.getHistory(), []);
-  });
+it("creates missing storage and round trips one record per line", async t => {
+  const directory = join(await temporaryDirectory(t), "history");
+  const group = new ChatHistory(directory, "G1", 3);
+  const other = new ChatHistory(directory, "G2", 3);
+  assert.deepEqual(await group.read(), []);
+  const messages = [entry("1"), {
+    ...entry("2"), isService: true, reply: "こんにちは"
+  }];
+  await group.save(messages);
+  await other.save([entry("3")]);
+  assert.deepEqual(await group.read(), messages);
+  assert.deepEqual(await other.read(), [entry("3")]);
+  const raw = await readFile(join(directory, "G1.jsonl"), "utf8");
+  assert.deepEqual(raw.trimEnd().split("\n").map(JSON.parse), messages);
 });
 
-describe("ChatHistory.recordReply", () => {
-  it("stores the reply on the message with that id", async () => {
-    const history = createChatHistory();
-    await history.addMessage({ id: "m1", text: "こんにちは" });
-    await history.addMessage({ id: "m2", text: "元気？" });
-
-    await history.recordReply("m1", "Hello");
-
-    assert.deepEqual(await history.getHistory(), [
-      { id: "m1", text: "こんにちは", reply: "Hello" },
-      { id: "m2", text: "元気？" }
-    ]);
-  });
-
-  it("ignores a message that has left the history", async () => {
-    const history = createChatHistory({ HISTORY_LENGTH: "1" });
-    await history.addMessage({ id: "m1", text: "old" });
-    await history.addMessage({ id: "m2", text: "new" });
-
-    await history.recordReply("m1", "T");
-
-    assert.deepEqual(await history.getHistory(), [{ id: "m2", text: "new" }]);
-  });
+it("checks every retained ID before making room for a new one", async t => {
+  const group = new ChatHistory(await temporaryDirectory(t), "G1", 2);
+  await group.save([entry("1"), entry("2")]);
+  assert.equal(await group.contextForNewMessage("1"), null);
+  assert.deepEqual(await group.contextForNewMessage("3"), [entry("2")]);
+  await group.save([entry("1"), entry("2"), entry("3")]);
+  assert.deepEqual(await group.read(), [entry("2"), entry("3")]);
+  assert.deepEqual(await group.contextForNewMessage("1"), [entry("3")]);
 });
 
-describe("historyLength", () => {
-  it("uses HISTORY_LENGTH when it is a positive whole number", () => {
-    assert.equal(historyLength({ HISTORY_LENGTH: "3" }), 3);
-    assert.equal(historyLength({ HISTORY_LENGTH: 8 }), 8);
-  });
+it("reports damaged lines privately and sees repairs and removal", async t => {
+  const directory = await temporaryDirectory(t);
+  const path = join(directory, "G1.jsonl");
+  const group = new ChatHistory(directory, "G1", 1);
+  for (const line of [
+    "private{", "null", "", '{"id":"private"}',
+    `\uFEFF${JSON.stringify(entry("private"))}`,
+    JSON.stringify({ ...entry("private"), isService: 1 }),
+    JSON.stringify({ ...entry("private"), reply: {} })
+  ]) {
+    const raw = `${JSON.stringify(entry("1"))}\n${line}\n`;
+    await writeFile(path, raw);
+    await assert.rejects(group.read(), error => {
+      assert.match(error.message, /G1.jsonl.*line 2/);
+      assert.doesNotMatch(error.message, /private/);
+      return true;
+    });
+    assert.equal(await readFile(path, "utf8"), raw);
+  }
+  const invalidUtf8 = Buffer.from(JSON.stringify(entry("private")));
+  invalidUtf8[invalidUtf8.indexOf("private")] = 0xff;
+  await writeFile(path, invalidUtf8);
+  await assert.rejects(group.read(), /G1.jsonl.*line 1/);
+  await writeFile(path, JSON.stringify(entry("edited")));
+  assert.deepEqual(await group.read(), [entry("edited")]);
+  await unlink(path);
+  assert.deepEqual(await group.read(), []);
+  await mkdir(path);
+  await assert.rejects(group.read(), /G1.jsonl/);
+});
 
-  it("falls back to 100 when HISTORY_LENGTH is missing or invalid", () => {
-    for (const value of [undefined, "", "abc", "0", "-2", "2.5"]) {
-      assert.equal(
-        historyLength({ HISTORY_LENGTH: value }),
-        100,
-        `HISTORY_LENGTH=${value}`
-      );
-    }
-  });
+it("rejects paths and refuses to read through a symlink", async t => {
+  const directory = await temporaryDirectory(t);
+  for (const id of ["../outside", "/absolute", "a\\b"]) {
+    assert.throws(() => new ChatHistory(directory, id, 1));
+  }
+  await writeFile(join(directory, "other"), JSON.stringify(entry("1")));
+  await symlink("other", join(directory, "G1.jsonl"));
+  await assert.rejects(new ChatHistory(directory, "G1", 1).read(), /G1.jsonl/);
+});
+
+it("cleans up a failed rename without disturbing the destination", async t => {
+  const directory = await temporaryDirectory(t);
+  const path = join(directory, "G1.jsonl");
+  await mkdir(path);
+  await writeFile(join(path, "keep"), "old");
+  const group = new ChatHistory(directory, "G1", 1);
+  await assert.rejects(group.save([entry("2")]), /G1.jsonl/);
+  assert.deepEqual(await readdir(directory), ["G1.jsonl"]);
+  assert.equal(await readFile(join(path, "keep"), "utf8"), "old");
 });
