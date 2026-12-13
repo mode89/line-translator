@@ -1,0 +1,26 @@
+#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { parseEnv } from "node:util";
+
+const dataDir = join(homedir(), ".local/share/line-translator");
+const config = join(dataDir, "config.env");
+const settings = parseEnv(readFileSync(config, "utf8"));
+const { IP = "127.0.0.1", PORT = "27483" } = settings;
+
+const wrangler = spawn("./node_modules/.bin/wrangler", [
+  "dev", "--ip", IP, "--port", PORT,
+  "--env-file", config,
+  "--persist-to", join(dataDir, "state")
+], {
+  cwd: join(import.meta.dirname, ".."),
+  stdio: "inherit"
+});
+
+process.on("SIGINT", () => wrangler.kill("SIGINT"));
+process.on("SIGTERM", () => wrangler.kill("SIGTERM"));
+wrangler.on("exit", code => {
+  process.exitCode = code ?? 1;
+});
