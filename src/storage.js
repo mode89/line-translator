@@ -5,6 +5,9 @@ import {
 import { join, resolve } from "node:path";
 import { recentIds } from "./processed-messages.js";
 
+// These diagnostics can be logged without exposing session paths or data.
+export class StorageError extends Error {}
+
 export async function prepareWorkDirectory(directory) {
   const work = resolve(directory, "work");
   await ensurePrivateDirectory(work);
@@ -18,7 +21,7 @@ export async function prepareSessionPath(directory, groupId) {
 
 async function prepareGroupDirectory(directory, groupId) {
   if (typeof groupId !== "string" || !/^[a-zA-Z0-9_-]+$/.test(groupId)) {
-    throw new Error("Invalid group ID");
+    throw new StorageError("Invalid group ID");
   }
   const group = resolve(directory, "sessions", groupId);
   await ensurePrivateDirectory(group);
@@ -29,7 +32,7 @@ async function ensurePrivateDirectory(path) {
   await mkdir(path, { recursive: true, mode: 0o700 });
   const info = await lstat(path);
   if (!info.isDirectory() || (info.mode & 0o077)) {
-    throw new Error(`Expected a private directory: ${path}`);
+    throw new StorageError("Expected a private directory");
   }
 }
 
@@ -47,9 +50,9 @@ export async function readMetadata(directory, groupId) {
     });
   } catch (error) {
     if (error.code === "ENOENT") return [];
-    throw new Error(`Cannot read ${path}: ${error.code}`);
+    throw new StorageError(`Cannot read meta.jsonl: ${error.code}`);
   }
-  return parseMetadata(contents, path);
+  return parseMetadata(contents);
 }
 
 export async function saveMetadata(directory, groupId, ids) {
@@ -62,11 +65,11 @@ export async function saveMetadata(directory, groupId, ids) {
     await rename(temporary, path);
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => {});
-    throw new Error(`Cannot save ${path}: ${error.code}`);
+    throw new StorageError(`Cannot save meta.jsonl: ${error.code}`);
   }
 }
 
-function parseMetadata(contents, path) {
+function parseMetadata(contents) {
   const ids = [];
   const decoder = new TextDecoder("utf8", { fatal: true, ignoreBOM: true });
   let start = 0;
@@ -80,7 +83,7 @@ function parseMetadata(contents, path) {
       ids.push(record.messageId);
     } catch {
       // JSON parser diagnostics can contain private data.
-      throw new Error(`Invalid metadata ${path} at line ${ids.length + 1}`);
+      throw new StorageError(`Invalid meta.jsonl at line ${ids.length + 1}`);
     }
     start = end + 1;
   }

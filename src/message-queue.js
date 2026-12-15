@@ -1,3 +1,6 @@
+import { messageLog } from "./message-log.js";
+import { StorageError } from "./storage.js";
+
 export function createQueue(handleMessage) {
   const lastJobByGroup = new Map();
   return {
@@ -6,7 +9,9 @@ export function createQueue(handleMessage) {
       const previous = lastJobByGroup.get(groupId) ?? Promise.resolve();
       const job = previous.then(() => handleMessage(event))
         .catch(error => {
-          console.error("Message processing failed:", error.message);
+          const reason = error instanceof StorageError
+            ? error.message : error?.code ?? error?.name ?? "unknown";
+          messageLog(event).error("Message processing failed", reason);
         })
         .finally(() => {
           if (lastJobByGroup.get(groupId) === job) {

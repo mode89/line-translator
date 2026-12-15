@@ -21,12 +21,12 @@ export async function createPi(directory, model, launch = spawn) {
 
   return {
     // Nonempty trimmed output (including NO_RESPONSE), or null on failure.
-    async ask({ groupId, input, deadline }) {
+    async ask({ groupId, input, deadline }, log) {
       const session = await prepareSessionPath(directory, groupId);
       return processes.run([
         "--print", ...isolation, "--model", model, "--session", session,
         "--system-prompt", prompt
-      ], input, deadline);
+      ], input, deadline, log);
     },
     stop: processes.stop
   };
@@ -66,7 +66,13 @@ function createPiProcesses(cwd, launch) {
     for (const cancel of activeCancellations) cancel("shutdown");
   }
 
-  function run(args, input, deadline) {
+  function run(args, input, deadline, log) {
+    function failure(reason) {
+      if (log) log.error("Pi failed", reason);
+      else console.error("Pi failed:", reason);
+      return null;
+    }
+
     if (stopping) return failure("shutdown");
     if (Date.now() >= deadline) return failure("expired before launch");
     let child;
@@ -98,6 +104,7 @@ function createPiProcesses(cwd, launch) {
       if (!child.pid || !child.stdin || !child.stdout) {
         return cancel("spawn failed");
       }
+      child.once("spawn", () => log?.info("Pi started"));
       child.stdout.setEncoding("utf8");
       child.stdout.on("data", chunk => { output += chunk; });
       child.stdin.end(input);
@@ -125,9 +132,4 @@ function createPiProcesses(cwd, launch) {
       }
     });
   }
-}
-
-function failure(reason) {
-  console.error("Pi failed:", reason);
-  return null;
 }

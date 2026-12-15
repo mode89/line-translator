@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { logReceipt } from "./message-log.js";
 
 export function acceptWebhook(body, signature, config, queue, receivedAt) {
   if (!isSignedByLine(body, signature, config.lineChannelSecret)) return 401;
@@ -12,6 +13,7 @@ export function acceptWebhook(body, signature, config, queue, receivedAt) {
   for (const event of payload.events) {
     if (isTextMessageWithReplyToken(event) &&
         isFromAllowedGroup(event, config.allowedGroupId)) {
+      logReceipt(event, receivedAt);
       queue.submit(messageReceived(event, receivedAt));
     }
   }
@@ -22,6 +24,7 @@ export function messageReceived({ source, message, replyToken }, receivedAt) {
   const mentionees = message.mention?.mentionees;
   return {
     type: "messageReceived",
+    receivedAt,
     groupId: source.groupId,
     userId: source.userId,
     messageId: message.id,

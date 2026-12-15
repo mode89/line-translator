@@ -103,7 +103,8 @@ process.kill(process.ppid, "${signal}");
     bot.child.stdin.end(String(pid));
     await bot.wait(/Shutdown complete/);
     assert.equal(await bot.exit, 0);
-    assert.match(bot.errors(), /Pi failed: shutdown/);
+    assert.match(bot.errors(),
+      /Pi failed: id=123 elapsed=\d+ms reason=shutdown/);
     assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   });
 
@@ -122,6 +123,7 @@ async function submitMessage(t, { preload = holdReply, model } = {}) {
   const bot = await launch(t, config, { preload, model });
   await bot.wait(/Listening/);
   const events = [groupMessage("private")];
+  events[0].message.id = "123";
   const url = `http://127.0.0.1:${port}`;
   assert.equal((await post(url, JSON.stringify({ events }))).status, 200);
   return { ...bot, url };
@@ -129,6 +131,9 @@ async function submitMessage(t, { preload = holdReply, model } = {}) {
 
 async function pendingReplyOnSigterm(t) {
   const bot = await submitMessage(t);
+  await bot.wait(/^Message received: id=123$/);
+  await bot.wait(/^Pi started: id=123 elapsed=\d+ms$/);
+  await bot.wait(/^Answer received: id=123 elapsed=\d+ms$/);
   await bot.wait(/Reply pending/);
   bot.child.kill("SIGTERM");
   await bot.wait(/Shutting down/);
@@ -140,7 +145,7 @@ async function finishReply(bot) {
   bot.child.stdin.write("answer");
   await bot.wait(/Shutdown complete/);
   assert.equal(await bot.exit, 0);
-  assert.deepEqual(await readMetadata(bot.directory, "G1"), ["id-private"]);
+  assert.deepEqual(await readMetadata(bot.directory, "G1"), ["123"]);
   assert.doesNotMatch(bot.errors(), /private|Hello/);
 }
 

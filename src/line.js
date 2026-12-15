@@ -2,7 +2,9 @@ const LINE_MAX_TEXT_LENGTH = 5000;
 const UNKNOWN_SENDER = "Unknown";
 const LINE_TIMEOUT_MS = 5000;
 
-export async function fetchGroupMemberName(accessToken, groupId, userId) {
+export async function fetchGroupMemberName(
+  accessToken, groupId, userId, log = console
+) {
   if (!userId) return UNKNOWN_SENDER;
 
   try {
@@ -14,20 +16,22 @@ export async function fetchGroupMemberName(accessToken, groupId, userId) {
       }
     );
     if (!response.ok) {
-      console.error("LINE member lookup failed:", response.status);
+      log.error("LINE member lookup failed", response.status);
       response.body?.cancel().catch(() => {});
       return UNKNOWN_SENDER;
     }
     const { displayName } = await response.json();
     return typeof displayName === "string" ? displayName : UNKNOWN_SENDER;
   } catch (error) {
-    console.error("LINE member lookup failed:", error.name);
+    log.error("LINE member lookup failed", error.name);
     return UNKNOWN_SENDER;
   }
 }
 
 // Resolves to the exact text accepted by LINE, or null on failure.
-export async function replyToLine(accessToken, replyToken, text, quoteToken) {
+export async function replyToLine(
+  accessToken, replyToken, text, quoteToken, log = console
+) {
   const reply = truncateForLine(text);
   try {
     const response = await fetch(
@@ -48,9 +52,9 @@ export async function replyToLine(accessToken, replyToken, text, quoteToken) {
     // Delivery is decided by the status, not cleanup of the unused body.
     response.body?.cancel().catch(() => {});
     if (response.ok) return reply;
-    console.error("LINE reply failed:", response.status);
+    log.error("LINE reply failed", response.status);
   } catch (error) {
-    console.error("LINE reply failed:", error.name);
+    log.error("LINE reply failed", error.name);
   }
   return null;
 }

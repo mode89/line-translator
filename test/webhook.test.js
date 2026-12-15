@@ -45,7 +45,7 @@ it("submits normalized messages with both cutoffs before returning", () => {
     type: "messageReceived", groupId: "G1", userId: "U1", messageId: "id-hi",
     text: "hi", isAddressedToBot: true,
     replyToken: "reply-hi", quoteToken: "quote-hi",
-    answerBy: 56200, replyBy: 61200
+    receivedAt: 1200, answerBy: 56200, replyBy: 61200
   }]]);
 });
 

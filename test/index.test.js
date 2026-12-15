@@ -80,6 +80,7 @@ describe("LINE webhook", { timeout: 10000 }, () => {
   });
 
   it("accepts only eligible messages from the configured group", async t => {
+    const info = t.mock.method(console, "log", () => {});
     const bot = await listen(t, { allowedGroupId: "G1" });
     const event = groupMessage("hi");
     await bot.send(
@@ -90,8 +91,59 @@ describe("LINE webhook", { timeout: 10000 }, () => {
       groupMessage("other", "U1", "G2")
     );
     assert.deepEqual(bot.calls, []);
+    assert.equal(info.mock.callCount(), 0);
     await bot.send(event);
     assert.equal(bot.replies.length, 1);
+  });
+
+  it("traces redelivery and includes queue time for duplicates", async t => {
+    const info = t.mock.method(console, "log", () => {});
+    let now = 10000;
+    t.mock.method(Date, "now", () => now);
+    const bot = await listen(t, {
+      answer() {
+        now += 300;
+        return "private translation";
+      }
+    });
+    const event = groupMessage("private message");
+    event.message.id = "123";
+    event.timestamp = 1800;
+    const retry = { ...event, deliveryContext: { isRedelivery: true } };
+    await bot.send(event, retry);
+    assert.deepEqual(info.mock.calls.map(c => c.arguments.join(" ")), [
+      "Message received: id=123",
+      "Message redelivered: id=123 delay=8200ms",
+      "Answer received: id=123 elapsed=300ms",
+      "Reply accepted: id=123 elapsed=300ms",
+      "Duplicate ignored: id=123 elapsed=300ms"
+    ]);
+  });
+
+  it("logs silence and only successful fallback deliveries", async t => {
+    const info = t.mock.method(console, "log", () => {});
+    const errors = silenceConsoleError(t);
+    t.mock.method(Date, "now", () => 100);
+    let status = 400;
+    const bot = await listen(t, {
+      answer: () => "NO_RESPONSE",
+      lineReply: () => new Response("private", { status })
+    });
+    const event = botMention("@Bot private");
+    event.message.id = "456";
+    await bot.send(event);
+    status = 200;
+    await bot.send(event);
+    assert.deepEqual(errors.mock.calls.map(c => c.arguments.join(" ")), [
+      "LINE reply failed: id=456 elapsed=0ms status=400"
+    ]);
+    assert.deepEqual(info.mock.calls.map(c => c.arguments.join(" ")), [
+      "Message received: id=456",
+      "Silence requested: id=456 elapsed=0ms",
+      "Message received: id=456",
+      "Silence requested: id=456 elapsed=0ms",
+      "Fallback delivered: id=456 elapsed=0ms"
+    ]);
   });
 
   it("quotes and truncates translations but stores only IDs", async t => {
@@ -209,12 +261,14 @@ describe("LINE webhook", { timeout: 10000 }, () => {
         return deadlines.length === 1 ? "T" : null;
       }
     });
-    await bot.send(groupMessage("first"), groupMessage("second"),
-      botMention("@Bot expired"));
+    const expired = botMention("@Bot expired");
+    expired.message.id = "789";
+    await bot.send(groupMessage("first"), groupMessage("second"), expired);
     assert.deepEqual(deadlines, [56000, 56000]);
     assert.equal(bot.calls.filter(c => c.url.includes("/member/")).length, 2);
     assert.equal(bot.replies.length, 1);
-    assert.match(log.mock.calls[0].arguments[0], /expired/);
+    assert.match(log.mock.calls[0].arguments[0],
+      /Message expired: id=789 elapsed=60000ms/);
   });
 
   it("acknowledges immediately and serializes only the same group", async t => {
@@ -291,8 +345,8 @@ describe("LINE webhook", { timeout: 10000 }, () => {
     assert.equal(bot.calls.length, count);
     assert.equal(await readFile(bot.path, "utf8"), "private{");
     const log = errors.mock.calls[0].arguments.join(" ");
-    assert.match(log, /G1\/meta.jsonl.*line 1/);
-    assert.doesNotMatch(log, /private/);
+    assert.match(log, /id=id-blocked elapsed=\d+ms .*meta.jsonl.*line 1/);
+    assert.doesNotMatch(log, /private|G1/);
     await bot.send(groupMessage("other", "U2", "G2"));
     assert.deepEqual(await bot.ids("G2"), ["id-other"]);
     const edit = { messageId: "edited" };
